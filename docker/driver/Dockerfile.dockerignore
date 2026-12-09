@@ -9,3 +9,5 @@ external/go2_ros2_sim_py
 ros2_ws/build
 ros2_ws/install
 ros2_ws/log
+# Claude Code の設定とレビュー用 worktree(.claude/worktrees/。build/・install/ を含むことがある)。どのイメージも使わない
+.claude
