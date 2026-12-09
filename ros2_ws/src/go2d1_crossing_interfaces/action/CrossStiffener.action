@@ -1,0 +1,37 @@
+# 防撓材(板)を跨ぐ1回分(#93)。go2d1_crossing の crossing_server が受ける。
+# 板の手前で純正が止まって立っているところから呼ぶ(近づくのは呼ぶ側、Nav2 など)。
+#
+# 跨ぎの座標(cross): 原点 = 跨ぐ板の手前の面から 0.75 m 手前、x 軸 = 板に直角で進む向き。
+# LiDAR のノード(plate_localize_ctrl_node)の地図と同じ座標。
+
+# ---- goal ----
+# cross の原点と向きを、地図(map)の座標で
+float64 origin_x
+float64 origin_y
+float64 origin_yaw
+# 今の位置の手がかり。true: AMCL(/go2_localization/amcl_pose)+ 純正の odom、
+# false: initial_* + 純正の odom(AMCL がないとき。12/8 の実機はこちら)
+bool use_amcl
+float64 initial_x
+float64 initial_y
+float64 initial_yaw
+---
+# ---- result ----
+bool success
+# 止めた段(成功なら "done")
+string stage
+# 止めた理由(成功なら空)
+string reason
+# go2d1_ctrl に受け渡したか(true のまま失敗したら、機体は go2d1_ctrl が持っている)
+bool handed_over
+# 純正に返したか
+bool handed_back
+# 越えたあとの位置(map)。分からなければ nan
+float64 x
+float64 y
+float64 yaw
+---
+# ---- feedback ----
+# 今の段: check / wait_confirmed / align / bridge_off / wait_ready / takeover / wait_after_takeover / cross / handback / bridge_on / dummy
+string stage
+string detail
