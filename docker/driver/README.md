@@ -70,6 +70,24 @@ docker compose exec driver bash -c 'source /setup_dds.sh; ros2 run go2_sport_bri
 (機体が見えないまま6秒経つと打ち切り、終了コード1で知らせる)。
 `real_up.sh down`も最初に`estop.sh`を実行する。
 
+### 送るのを止める/再開する(`~/set_enabled`、#92)
+
+低レベル制御(跨ぎの方策など)に機体を渡す間は、ブリッジが20HzでMove(0,0,0)を送り続けると
+指令がぶつかる。ブリッジのプロセスを落とさずに、サービスで止める/再開する。
+
+```bash
+# 止める: StopMoveを1回送り、以降はMoveを一切送らない(cmd_velが来ても無視)
+ros2 service call /cmd_vel_to_sport_node/set_enabled std_srvs/srv/SetBool "{data: false}"
+# 再開: 止める前・止めている間の指令は捨て、次のcmd_velまではゼロ速度のMove
+ros2 service call /cmd_vel_to_sport_node/set_enabled std_srvs/srv/SetBool "{data: true}"
+```
+
+- 既定は送る(true)。呼ばなければ今までと同じ動き
+- 止めている間にブリッジを終了しても、停止指令は送らない(止めたときに送り済みで、機体は低レベル制御に渡っているため)
+- 非常停止は今までどおり`estop.sh`とリモコン(`estop.sh`はブリッジを`pkill`してから停止指令を直接送るので、止めているかどうかに関係なく効く)
+- 確認(2026-12-09、ネットワークを切ったコンテナでブリッジ単体): `false`でStopMoveが1回だけ出て以降は何も出ない(cmd_velを送っていても)、
+  `true`でMoveが再開、止めたまま終了すると何も出ない。**実機では未確認**
+
 ### 実機で踏んだ罠(2026-09-02 実測、別プロジェクトでの検証結果を反映)
 
 ループバック検証では出ない、**実機でしか現れない**問題。ブリッジ実装(`cmd_vel_to_sport_node.py`)
