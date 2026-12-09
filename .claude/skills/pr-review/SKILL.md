@@ -59,9 +59,11 @@ gh pr diff <番号>
 - パラメータの名前と単位が YAML とコードで合っているか。宣言だけされて使われていない、あるいは使われているのに宣言されていない、という不整合がないか。
 - 開発環境は Humble、`docker/sim` は Jazzy で、両方が混在している。片方にしかない API やパッケージを使っていないか（例: Jazzy には `rosidl_generator_dds_idl` がない）。
 - `chapter1/` サブモジュールは触らない約束になっている。差分に含まれていたら指摘する。
+- ROS パッケージは `ros2_ws/src/` のほかに `docker/driver/` 以下（実機ブリッジ・D1 アーム）にもある。依存やトピックの整合は、両方にまたがって確認する。
 
 ### Docker / 環境
 - Dockerfile の `COPY` 対象が `.dockerignore`（`Dockerfile.dockerignore` を含む）で除外されていないか。過去に #83 で実際に壊れている。
+- driver と sim はビルドコンテキストがリポジトリのルートで、`Dockerfile.dockerignore`（BuildKit）とルートの `.dockerignore`（classic builder）の両方が効く。除外リストの変更は3つのファイルで揃っているか。
 - compose のマウント先と、スクリプトが前提にしているパスが一致しているか。ホーム直下（`~/marker_detection` など）にあるリポジトリ外のファイルに依存していないか。
 - Ubuntu / Mac / WSL2 のどれか1つでしか動かない変更になっていないか（`docker/README.md` の対応表を参照）。
 - 手順書や README の更新漏れがないか。PR 本文の「確認」に書かれた手順を、リポジトリと Docker だけで再現できるか。
@@ -71,6 +73,7 @@ gh pr diff <番号>
 - 実機に関わる安全性。速度上限、停止処理、`cmd_vel_safety` を迂回する経路がないか。実機で問題が起きたときの被害が大きいので、重めに見る。
 - 認証情報、絶対パス、個人環境に固有の値がコミットされていないか。
 - テストや検証の記録があるか。ない場合は、どう確かめればよいかを提案する。
+- シェルスクリプトやコマンド例では、失敗が終了コードに出るか（`;` と `&&` の違い、パイプ）、再実行や git worktree の中でも動くか（`.git` を直接パスで書いていないか）を見る。
 
 ## 4. ビルドとテスト（Ubuntu のときだけ）
 
@@ -79,19 +82,25 @@ macOS などそれ以外の環境では実行せず、「静的レビューの�
 
 **実行前に、次の内容を1回の確認にまとめてユーザに聞いてください。**
 
-> PR #N を `.claude/worktrees/pr-N` に取り出し、Docker（arbeit-ros2:humble）内で変更パッケージ `<pkg...>` を colcon build/test します。所要時間は数分の見込みです。終わったら worktree を削除します。実行してよいですか？
+> PR #N をローカルブランチ `pr-review-N` として取得し、`.claude/worktrees/pr-N` に取り出します（`.claude/worktrees/` を `.git/info/exclude` に1行足し、git の管理対象から外します。コミットはされません）。Docker（arbeit-ros2:humble）内で変更パッケージ `<pkg...>` を colcon build/test します。所要時間は数分の見込みです。終わったら worktree とブランチ `pr-review-N` を削除します。実行してよいですか？
 
 承認されたら、次を実行します。
 
 ```bash
-git fetch origin pull/<N>/head:pr-review-<N>
-grep -qx '.claude/worktrees/' .git/info/exclude || echo '.claude/worktrees/' >> .git/info/exclude   # ローカルだけで無視する（コミットされない）
+git fetch origin +pull/<N>/head:pr-review-<N>   # + : 前回のブランチが残っていて PR が force-push されていても上書きできる
+exclude="$(git rev-parse --git-path info/exclude)"   # worktree の中では .git がファイルなので、パスを直接書かない
+grep -qx '.claude/worktrees/' "$exclude" || echo '.claude/worktrees/' >> "$exclude"
 git worktree add .claude/worktrees/pr-<N> pr-review-<N>
 docker run --rm -v "$PWD/.claude/worktrees/pr-<N>/ros2_ws:/home/ros/ros2_ws" arbeit-ros2:humble \
-  zsh -ic 'cd ~/ros2_ws && colcon build --symlink-install --packages-up-to <pkg...> && colcon test --packages-select <pkg...> ; colcon test-result --verbose'
+  zsh -ic 'cd ~/ros2_ws && colcon build --symlink-install --packages-up-to <pkg...> && colcon test --packages-select <pkg...> && colcon test-result --verbose'
 ```
 
-- 変更パッケージは、差分のパスが `ros2_ws/src/<pkg>/` 以下にあるかで判定する。
+- `&&` でつなぐのは、ビルドの失敗を終了コードに出すため。`colcon test` はテストが落ちても 0 を返すので、テストの失敗は `test-result` の出力で読む。
+- **ビルド対象のパッケージは、差分に含まれるファイルの上位にある `package.xml` で判定する**（ディレクトリ名では決めない）。場所によって扱いが変わる。
+  - `ros2_ws/src/` 以下：この手順でビルドする。
+  - `docker/driver/` 以下（`bridge`・`d1_bridge/*` など）：driver イメージ（`docker/driver/Dockerfile`、`go2-driver:humble`）でのビルドが必要なので、この手順の対象外。「driver 側は未ビルド」とレビュー結果に明記する。
+  - そのほかの場所：同じように扱いを判断し、未ビルドならそう書く。
+- 対象パッケージが1つもない場合（`ros2_ws/launch/`・rviz 設定・ドキュメントだけの変更など）はビルドしない。Dockerfile が変わっていれば、イメージのビルドを別途提案する。
 
 ### 依存が合わないとき：環境を揃える方向で直す
 
