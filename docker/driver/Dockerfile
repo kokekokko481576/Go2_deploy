@@ -87,6 +87,12 @@ RUN mkdir -p /root/ws/install/unitree_ros2_example/lib/unitree_ros2_example && \
 # 独自ビルドのCycloneDDSを /usr/local へコピーするだけなので、BUILD_EXAMPLES=OFF に
 # すればビルド自体は軽い。
 COPY external/unitree_sdk2 /root/unitree_sdk2
+# submodule を取得していないと空のディレクトリがコピーされ、cmake が分かりにくい
+# エラーで落ちる。原因と直し方をここで示す
+RUN test -f /root/unitree_sdk2/CMakeLists.txt || { \
+        echo "ERROR: external/unitree_sdk2 が空です(submodule 未取得)。" \
+             "リポジトリのルートで git submodule update --init を実行してからビルドし直してください" >&2; \
+        exit 1; }
 RUN cmake -S /root/unitree_sdk2 -B /root/unitree_sdk2/build \
         -DBUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release && \
     cmake --install /root/unitree_sdk2/build && \
