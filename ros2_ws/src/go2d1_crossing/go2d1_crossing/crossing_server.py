@@ -27,7 +27,7 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 from std_srvs.srv import SetBool
 
 from go2d1_crossing.logic import (FRONT_X, advance, after_takeover_ok, fnum, from_cross, next_gain,
@@ -47,6 +47,14 @@ class Canceled(Exception):
     pass
 
 
+class BridgeOnFailed(Exception):
+    """返したあと、ブリッジを再開できなかった(越え終わった位置は正しいので result に入れる)"""
+
+    def __init__(self, reason, end):
+        super().__init__(reason)
+        self.reason, self.end = reason, end
+
+
 class CrossingServer(Node):
 
     def __init__(self):
@@ -57,6 +65,10 @@ class CrossingServer(Node):
         P('bridge_service', '/cmd_vel_to_sport_node/set_enabled')
         P('bridge_timeout_s', 3.0)          # ブリッジの口が答えるまで待つ秒数(Gazebo の代わりの口は起き上がるのに 10 秒ほど)
         P('bridge_required', True)          # ブリッジの口がないとき止める(Gazebo で口がない構成なら false)
+        # ブリッジを止めている間、「まだ止めておく」を送る(#92 の ~/keep_disabled)。このサーバーが落ちると途絶え、
+        # ブリッジは純正が機体を持っているときだけ自動で再開する。間隔は目安で、実機で決める
+        P('bridge_keep_topic', '/cmd_vel_to_sport_node/keep_disabled')
+        P('bridge_keep_period_s', 0.5)
         # Gazebo 用:純正の代わり(歩く係)は、go2d1_ctrl が支え始めてから止めないと崩れる(12/4)。
         # true なら「ブリッジを止める」を受け渡しの直後に回す。実機は false(受け渡す前に止める。12/8 実機と同じ順)
         P('bridge_off_after_takeover', False)
@@ -82,6 +94,8 @@ class CrossingServer(Node):
 
         self._lock = threading.Lock()
         self._busy = False
+        self._goal_lock = threading.Lock()   # goal を 1 つだけ(_on_goal で取り、_execute の finally で外す)
+        self.bridge_off = False
         self.st = {'ready': None, 'ready_t': -1e9, 'odom': None, 'odom_t': -1e9, 'amcl': None, 'amcl_odom': None,
                    'status': None, 'status_t': -1e9, 'sp_t': -1e9, 'temp': None, 'temp_t': -1e9}
         self.ready_log = []
@@ -106,6 +120,8 @@ class CrossingServer(Node):
         self.raw_pub = self.create_publisher(PoseWithCovarianceStamped, '/go2d1/start_pose_raw', 10)
         self.mode_pub = self.create_publisher(String, '/go2d1/mode', 10)
         self.bridge = self.create_client(SetBool, self.p('bridge_service'), callback_group=ReentrantCallbackGroup())
+        self.keep_pub = self.create_publisher(Empty, self.p('bridge_keep_topic'), 10)
+        self.create_timer(self.p('bridge_keep_period_s'), self._keep_bridge_off, callback_group=sub)
         # LiDAR のノードの手がかり(今の位置を cross で)を 2 回/秒送る。受け渡す前の段の間だけ
         self.create_timer(0.5, self._feed_raw, callback_group=sub)
 
@@ -236,6 +252,11 @@ class CrossingServer(Node):
         self.gh.publish_feedback(f)
         self.get_logger().info(f'[{stage}] {detail}')
 
+    def _keep_bridge_off(self):
+        """goal の間、ブリッジを止めているなら「まだ止めておく」を送る(#92)"""
+        if self._busy and self.bridge_off:
+            self.keep_pub.publish(Empty())
+
     def set_bridge(self, on):
         """ブリッジに送る/送らない(#92 の ~/set_enabled)。口がなく bridge_required が false なら飛ばす"""
         if not self.bridge.wait_for_service(timeout_sec=2.0):
@@ -243,6 +264,10 @@ class CrossingServer(Node):
                 raise Stop(self.stage, f'ブリッジの口 {self.p("bridge_service")} がない')
             self.get_logger().warn(f'ブリッジの口 {self.p("bridge_service")} がない(bridge_required:=false なので飛ばす)')
             return
+        if not on:
+            # 呼ぶ前に立てる:答えが来なくても(タイムアウト)、実際には止まっていることがある。
+            # 立てておけば、やめるときに必ず再開を試し、止めている間は「まだ止めておく」を送る
+            self.bridge_off = True
         fut = self.bridge.call_async(SetBool.Request(data=on))
         t0 = time.monotonic()
         while not fut.done():
@@ -273,7 +298,8 @@ class CrossingServer(Node):
 
     # ---------------- アクション ----------------
     def _on_goal(self, _):
-        if self._busy:
+        # 受けるか決めるのと「使用中」にするのを 1 つで(_busy を見てから立てるまでのすき間をなくす)
+        if not self._goal_lock.acquire(blocking=False):
             self.get_logger().warn('跨いでいる途中なので、新しい goal は受けない')
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
@@ -315,10 +341,25 @@ class CrossingServer(Node):
                 res.reason += '(受け渡したあと:機体は go2d1_ctrl が持っている。人が見て handback か down を送る)'
             self.get_logger().error(f'[{e.stage}] 止めた:{res.reason}')
             gh.abort()
+        except BridgeOnFailed as e:
+            # 返したあと:越え終わった位置は正しいので入れて返す(BT が使える)
+            res.stage, res.reason = 'bridge_on', f'ブリッジを再開できない:{e.reason}。set_enabled(true) を人が呼ぶ'
+            res.x, res.y, res.yaw = e.end if e.end is not None else (res.x, res.y, res.yaw)
+            self.get_logger().error(res.reason)
+            gh.abort()
+        except Exception as e:   # 思わぬ失敗:分け方は Stop・Canceled と同じ
+            res.stage, res.reason = self.stage, f'思わぬ失敗:{type(e).__name__}: {e}'
+            if not self.handed_over:
+                self._restore()
+            else:
+                res.reason += '(受け渡したあと:機体は go2d1_ctrl が持っている。人が見て handback か down を送る)'
+            self.get_logger().error(f'[{self.stage}] {res.reason}')
+            gh.abort()
         finally:
             self.feed_on = False
             res.handed_over, res.handed_back = self.handed_over, self.handed_back
             self._busy = False
+            self._goal_lock.release()
         return res
 
     def _restore(self):
@@ -473,7 +514,10 @@ class CrossingServer(Node):
         self.handed_over, self.handed_back = False, True
         self.fb('bridge_on', 'ブリッジを再開する(返し方が crouch なら伏せている。人がリモコンで立たせる)')
         self.stage = 'bridge_on'
-        self.set_bridge(True)
+        try:
+            self.set_bridge(True)
+        except Stop as e:
+            raise BridgeOnFailed(e.reason, end)
         return end
 
     def _wait(self, ok, timeout, hold, stage):

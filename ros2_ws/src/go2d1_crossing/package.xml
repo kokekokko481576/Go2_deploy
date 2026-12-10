@@ -17,6 +17,7 @@
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>go2d1_crossing_interfaces</depend>
+  <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <!-- 関節の温度(/lowstate)。なければ温度を見ない -->
   <exec_depend>unitree_go</exec_depend>
