@@ -4,6 +4,7 @@
 #
 #   ./docker/driver/real_up.sh            # 観測系のみ起動(機体は動かない)
 #   ./docker/driver/real_up.sh --motion   # 走行系(安全フィルタ+cmd_velブリッジ)も起動
+#   ./docker/driver/real_up.sh --deskewed # 検証用: ファームウェアの補正済み点群とLiDARオドメトリを使う
 #   ./docker/driver/real_up.sh status     # 何が動いているか
 #   ./docker/driver/real_up.sh down       # このスクリプトが起動したものを全部止める
 #
@@ -48,7 +49,9 @@ CFG=/home/ros/ros2_ws/install/go2_localization/share/go2_localization/config/poi
 # 形式: <コンテナ> <表示名> <ps照合パターン(実行ファイルのパス片)>
 PROCS=(
   "$DRIVER|state_to_odom_imu       |lib/go2_sport_bridge/state_to_odom_imu_node"
-  "$DRIVER|cloud_base_restamp      |lib/go2_sport_bridge/utlidar_cloud_restamp_node"
+  "$DRIVER|cloud_base_restamp      |utlidar_cloud_base_restamp_node"
+  "$DRIVER|cloud_deskewed_restamp  |utlidar_cloud_deskewed_restamp_node"
+  "$DRIVER|robot_odom_restamp      |lib/go2_sport_bridge/utlidar_odom_restamp_node"
   "$DRIVER|cmd_vel_to_sport(走行系)|lib/go2_sport_bridge/cmd_vel_to_sport_node"
   "$DEV|static_tf               |tf2_ros/static_transform_publisher"
   "$DEV|ekf                     |robot_localization/ekf_node"
@@ -200,11 +203,22 @@ start_driver_nodes() {
     start_node "$DRIVER" "state_to_odom_imu" "lib/go2_sport_bridge/state_to_odom_imu_node" \
         /tmp/odom.log \
         "$DRIVER_SH; exec ros2 run go2_sport_bridge state_to_odom_imu_node" || return 1
-    start_node "$DRIVER" "cloud_base_restamp" "lib/go2_sport_bridge/utlidar_cloud_restamp_node" \
+    start_node "$DRIVER" "cloud_base_restamp" "utlidar_cloud_base_restamp_node" \
         /tmp/restamp_base.log \
         "$DRIVER_SH; exec ros2 run go2_sport_bridge utlidar_cloud_restamp_node --ros-args \
              -r __node:=utlidar_cloud_base_restamp_node \
              -r cloud_in:=/utlidar/cloud_base -r cloud_out:=/utlidar/cloud_base_restamped" || return 1
+    if [ "$DESKEWED" = yes ]; then
+        start_node "$DRIVER" "cloud_deskewed_restamp" "utlidar_cloud_deskewed_restamp_node" \
+            /tmp/restamp_deskewed.log \
+            "$DRIVER_SH; exec ros2 run go2_sport_bridge utlidar_cloud_restamp_node --ros-args \
+                 -r __node:=utlidar_cloud_deskewed_restamp_node \
+                 -r cloud_in:=/utlidar/cloud_deskewed -r cloud_out:=/utlidar/cloud_deskewed_restamped" || return 1
+        start_node "$DRIVER" "robot_odom_restamp" "lib/go2_sport_bridge/utlidar_odom_restamp_node" \
+            /tmp/restamp_odom.log \
+            "$DRIVER_SH; exec ros2 run go2_sport_bridge utlidar_odom_restamp_node --ros-args \
+                 -r odom_in:=/utlidar/robot_odom -r odom_out:=/utlidar/robot_odom_restamped" || return 1
+    fi
     sleep 2
     local off
     off=$(docker exec "$DRIVER" bash -c "grep -o '機体クロックとの差: [^ /]*' /tmp/restamp_base.log | tail -1")
@@ -218,8 +232,15 @@ start_dev_chain() {
     log "4. dev側の推定チェーン"
     start_node "$DEV" "static_tf" "tf2_ros/static_transform_publisher" /tmp/tf.log \
         "$DEV_SH; exec ros2 launch go2_localization static_tf_real.launch.py" || return 1
+    # 既定は2026-09-04の構成。--deskewed のときだけオドメトリと点群の入力を差し替える
+    local ekf_args="" cloud_in=/utlidar/cloud_base_restamped hsv_args=""
+    if [ "$DESKEWED" = yes ]; then
+        ekf_args="odom_topic:=/utlidar/robot_odom_restamped"
+        cloud_in=/utlidar/cloud_deskewed_restamped
+        hsv_args="-p imu_topic:=/go2_state_bridge/imu -p pose_topic:=/utlidar/robot_odom_restamped -p odom_floor_z:=-0.05"
+    fi
     start_node "$DEV" "ekf" "robot_localization/ekf_node" /tmp/ekf.log \
-        "$DEV_SH; exec ros2 launch go2_localization ekf_real.launch.py" || return 1
+        "$DEV_SH; exec ros2 launch go2_localization ekf_real.launch.py $ekf_args" || return 1
     start_node "$DEV" "pointcloud_to_laserscan" \
         "pointcloud_to_laserscan/pointcloud_to_laserscan_node" /tmp/p2l.log \
         "$DEV_SH; exec ros2 launch go2_localization pointcloud_to_laserscan_real.launch.py" || return 1
@@ -229,8 +250,8 @@ start_dev_chain() {
     start_node "$DEV" "height_slice_viz" "lib/go2_localization/height_slice_viz" /tmp/hsv.log \
         "$DEV_SH; exec ros2 run go2_localization height_slice_viz --ros-args \
              -r __node:=height_slice_viz --params-file $CFG \
-             -p use_sim_time:=false -p floor_z:=$FLOOR_Z \
-             -r cloud_in:=/utlidar/cloud_base_restamped \
+             -p use_sim_time:=false -p floor_z:=$FLOOR_Z $hsv_args \
+             -r cloud_in:=$cloud_in \
              -r cloud_filtered:=/go2_localization/chin_lidar_scan_points" || return 1
 }
 
@@ -364,6 +385,7 @@ MSG
 }
 
 WITH_MOTION=no
+DESKEWED=no
 ACTION=up
 for arg in "$@"; do
     case "$arg" in
@@ -371,8 +393,9 @@ for arg in "$@"; do
         down)      ACTION=down ;;
         status)    ACTION=status ;;
         --motion)  WITH_MOTION=yes ;;
-        -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 0 ;;
-        *)         die "不明な引数: $arg (up|down|status|--motion)" ;;
+        --deskewed) DESKEWED=yes ;;
+        -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *)         die "不明な引数: $arg (up|down|status|--motion|--deskewed)" ;;
     esac
 done
 
