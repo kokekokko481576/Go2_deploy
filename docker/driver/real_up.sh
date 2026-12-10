@@ -5,6 +5,7 @@
 #   ./docker/driver/real_up.sh            # 観測系のみ起動(機体は動かない)
 #   ./docker/driver/real_up.sh --motion   # 走行系(安全フィルタ+cmd_velブリッジ)も起動
 #   ./docker/driver/real_up.sh --deskewed # 検証用: ファームウェアの補正済み点群とLiDARオドメトリを使う
+#   ./docker/driver/real_up.sh --scanmatcher # 検証用: 3Dスキャンマッチング(NDT)も追加起動
 #   ./docker/driver/real_up.sh status     # 何が動いているか
 #   ./docker/driver/real_up.sh down       # このスクリプトが起動したものを全部止める
 #
@@ -43,7 +44,11 @@ DEV=${DEV_CONTAINER:-arbeit-ros2}
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DRIVER_SH='source /setup_dds.sh >/dev/null 2>&1'
 DEV_SH='source /opt/ros/humble/setup.bash; source ~/ros2_ws/install/setup.bash'
+# scanmatcher は ros2_ws とは別の colcon ワークスペース ~/lidarslam_ws に入れる
+# (docs/手順/3D点群スキャンマッチング(NDT)起動手順.md)
+DEV_SM_SH='source /opt/ros/humble/setup.bash; source ~/lidarslam_ws/install/setup.bash'
 CFG=/home/ros/ros2_ws/install/go2_localization/share/go2_localization/config/pointcloud_to_laserscan.yaml
+CFG_SM=/home/ros/ros2_ws/install/go2_localization/share/go2_localization/config/scanmatcher_go2.yaml
 
 # 起動するプロセスの一覧。停止・状態表示もこの表を使う。
 # 形式: <コンテナ> <表示名> <ps照合パターン(実行ファイルのパス片)>
@@ -58,6 +63,8 @@ PROCS=(
   "$DEV|height_slice_viz        |lib/go2_localization/height_slice_viz"
   "$DEV|pointcloud_to_laserscan |pointcloud_to_laserscan/pointcloud_to_laserscan_node"
   "$DEV|slam_toolbox            |slam_toolbox/async_slam_toolbox_node"
+  "$DEV|scanmatcher_watchdog    |scanmatcher_gap_watchdog.py"
+  "$DEV|scanmatcher(3D検証経路)  |lib/scanmatcher/scanmatcher_node"
   "$DEV|cmd_vel_safety(走行系)   |cmd_vel_safety/cmd_vel_safety_node"
 )
 
@@ -331,8 +338,32 @@ start_slam() {
     log "  スキャンの取りこぼし無し"
 }
 
+start_scanmatcher() {
+    log "7. scanmatcher(3D検証経路、既存の2D経路=height_slice_viz/slam_toolboxとは並走・独立)"
+    # 2026-11-12、docs/手順/3D点群スキャンマッチング(NDT)起動手順.md で検証・採用した設定。
+    # 入力はdriver側で既に中継済みの /utlidar/cloud_base_restamped と
+    # /go2_state_bridge/imu(どちらもstart_driver_nodesで起動済み)で、2D経路(height_slice_viz
+    # 以降)とは別の独立した経路。global_frame_idは標準設定の"map"のままだと、
+    # slam_toolboxが管理する既存の"map"フレーム(map->odom)とTFの親が競合するため、
+    # "sm_map"に変更して完全に独立させている(map->base_linkを直接発行、use_odom:falseのため
+    # odom->base_linkは発行しない=EKFの出力と衝突しない)
+    local sm_run_cmd="$DEV_SM_SH; exec ros2 run scanmatcher scanmatcher_node --ros-args -r input_cloud:=/utlidar/cloud_base_restamped -r imu:=/go2_state_bridge/imu --params-file $CFG_SM -p global_frame_id:=sm_map"
+
+    start_node "$DEV" "scanmatcher" "lib/scanmatcher/scanmatcher_node" /tmp/scanmatcher.log \
+        "$sm_run_cmd" || return 1
+
+    # 既知のping不安定(本体メイン基板.161、断続的に接続が切れる)で入力点群が途切れると、
+    # scanmatcherの姿勢推定が大きく破綻する(2026-11-12実機確認: ロール-122度・ピッチ-22度等)。
+    # scanmatcherには途切れ後の復帰サービスが無いため、監視して自動再起動する
+    # (地図は失うが、姿勢が壊れたまま使い続けるよりは安全という判断)
+    local watchdog_py=/home/ros/ros2_ws/src/go2_localization/scripts/scanmatcher_gap_watchdog.py
+    local watchdog_cmd="$DEV_SH; exec python3 $watchdog_py /utlidar/cloud_base_restamped \"$sm_run_cmd\""
+    start_node "$DEV" "scanmatcher_watchdog" "scanmatcher_gap_watchdog.py" /tmp/scanmatcher_watchdog.log \
+        "$watchdog_cmd" || return 1
+}
+
 start_motion() {
-    log "7. 走行系"
+    log "8. 走行系"
     echo "[real_up]   ** 機体が動く経路を有効にする。周囲の安全と、estop.shを打てる別ターミナルを確保すること **"
     echo "[real_up]   ** Unitree Goアプリで「通常モード」にしておくこと(AIモードだと脚が出ない) **"
     start_node "$DEV" "cmd_vel_safety" "cmd_vel_safety/cmd_vel_safety_node" /tmp/safety.log \
@@ -352,6 +383,7 @@ cmd_up() {
     start_dev_chain    || die "dev側の起動に失敗"
     check_floor_removal || die "床除去の検定に失敗。この状態でslam_toolboxを上げると地図に床が焼き付く"
     start_slam         || die "slam_toolboxの起動に失敗"
+    [ "$SCANMATCHER" = yes ] && { start_scanmatcher || die "scanmatcherの起動に失敗"; }
     [ "$with_motion" = yes ] && { start_motion || die "走行系の起動に失敗"; }
 
     echo
@@ -363,6 +395,12 @@ cmd_up() {
 [real_up]   地図を見る : docker exec -it $DEV bash -c 'source /opt/ros/humble/setup.bash; rviz2'
 [real_up]                (Fixed Frame: map / トピック /go2_localization/map)
 MSG
+    if [ "$SCANMATCHER" = yes ]; then
+        cat <<MSG
+[real_up]   scanmatcher: Fixed Frame sm_map / 推定姿勢 /current_pose / 地図 /map (PointCloud2)
+[real_up]                通信の途切れをパケットキャプチャするなら ./docker/driver/capture_on_gap.sh &
+MSG
+    fi
     if [ "$with_motion" = yes ]; then
         cat <<MSG
 [real_up]   非常停止   : docker exec -it $DRIVER bash -c 'source /setup_dds.sh; ros2 run go2_sport_bridge estop.sh'
@@ -386,6 +424,7 @@ MSG
 
 WITH_MOTION=no
 DESKEWED=no
+SCANMATCHER=no
 ACTION=up
 for arg in "$@"; do
     case "$arg" in
@@ -394,8 +433,9 @@ for arg in "$@"; do
         status)    ACTION=status ;;
         --motion)  WITH_MOTION=yes ;;
         --deskewed) DESKEWED=yes ;;
-        -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 0 ;;
-        *)         die "不明な引数: $arg (up|down|status|--motion|--deskewed)" ;;
+        --scanmatcher) SCANMATCHER=yes ;;
+        -h|--help) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *)         die "不明な引数: $arg (up|down|status|--motion|--deskewed|--scanmatcher)" ;;
     esac
 done
 
