@@ -29,3 +29,12 @@ slam_toolbox:
     # (go2_localizationのamcl.yamlのupdate_min_a/dと同じ考え方)
     minimum_travel_distance: 0.2
     minimum_travel_heading: 0.2
+
+    # スキャンマッチングの角度探索を±6度に狭め、オドメトリの向きを信用させる(#13、#89)。
+    # 実機は旋回時にここで向きを取り違えて地図が崩れていた。2026-11-18の録画の再生で8度超の
+    # 向きの飛びが21回→0回になり、実機ライブでも365秒の歩行で飛びが出なかった(1回のみ)
+    coarse_search_angle_offset: 0.105
+    coarse_angle_resolution: 0.0175
+    angle_variance_penalty: 0.35
+    minimum_angle_penalty: 0.7
+    use_response_expansion: false
