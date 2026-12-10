@@ -36,7 +36,7 @@ git clone --recurse-submodules <このリポジトリのURL>
 
 > **すでにcloneしている場合**（`--recurse-submodules`を付け忘れた、あとからsubmoduleが増えた）は、
 > リポジトリのルートで `git submodule update --init` を実行する。`external/`が空のままだと
-> driver・simイメージのビルドが途中で失敗する。`chapter1/`は取得されないのが正常（`update=none`）。
+> driverイメージ等のビルドが途中で失敗する（`unitree_sdk2`が空のときは、原因と直し方を示して止まる）。`chapter1/`は取得されないのが正常（`update=none`）。
 
 > **Windowsの場合**: WSL2（Ubuntu）を前提とする。リポジトリは必ずWSL2側のLinux
 > ファイルシステム（`~/` 以下）にcloneし、WSL2のシェルから作業すること。
