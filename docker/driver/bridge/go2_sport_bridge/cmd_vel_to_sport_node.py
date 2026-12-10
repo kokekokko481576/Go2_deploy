@@ -5,8 +5,10 @@ import time
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
+from std_msgs.msg import Empty
 from std_srvs.srv import SetBool
 from unitree_api.msg import Request
+from unitree_go.msg import SportModeState
 
 # unitree_ros2/example/src/include/common/ros2_sport_client.h の定義に合わせる
 ROBOT_SPORT_API_ID_MOVE = 1008
@@ -30,18 +32,30 @@ class CmdVelToSportNode(Node):
         self.declare_parameter('max_vx', 0.5)
         self.declare_parameter('max_vy', 0.2)
         self.declare_parameter('max_wz', 1.2)
+        # 止めている間の保険(#92、レビューで追加)。値は目安で、**実機で決める**。
+        # 呼んだ側は止めている間 ~/keep_disabled(std_msgs/Empty)を送り続ける。
+        # keep_disabled_timeout 秒途絶えたら、純正が機体を持っているとき
+        # (sportmodestate が sport_state_fresh 秒以内に届いている)だけ送るのを再開する。
+        # 0 以下にすると自動では戻さない(set_enabled(true) を待つだけ)。
+        self.declare_parameter('keep_disabled_timeout', 3.0)
+        self.declare_parameter('sport_state_fresh', 0.5)
 
         publish_rate = self.get_parameter('publish_rate').value
         self._timeout = self.get_parameter('watchdog_timeout').value
         self._max_vx = self.get_parameter('max_vx').value
         self._max_vy = self.get_parameter('max_vy').value
         self._max_wz = self.get_parameter('max_wz').value
+        self._keep_timeout = self.get_parameter('keep_disabled_timeout').value
+        self._sport_fresh = self.get_parameter('sport_state_fresh').value
 
         self._last_cmd = Twist()
         self._last_recv_time = None
         self._watchdog_triggered = False
         # 送るのを止めている間は False(~/set_enabled で切り替える。#92)
         self._enabled = True
+        self._keep_time = None        # 最後に「まだ止めておく」を受けた時刻(set_enabled(false) も含む)
+        self._sport_time = None       # 最後に sportmodestate を受けた時刻
+        self._waiting_logged = False  # 「純正が持っていないので待つ」を1回だけ出す
 
         self._pub = self.create_publisher(Request, '/api/sport/request', 10)
         self.create_subscription(Twist, 'cmd_vel', self._on_cmd_vel, 10)
@@ -49,6 +63,10 @@ class CmdVelToSportNode(Node):
         # 送るのを止める/再開する口(#92)。低レベル制御(跨ぎの方策など)に機体を渡す間は、
         # ブリッジが20HzでMove(0,0,0)を送り続けると指令がぶつかるので、プロセスを落とさずに止める。
         self.create_service(SetBool, '~/set_enabled', self._on_set_enabled)
+        self.create_subscription(Empty, '~/keep_disabled', self._on_keep_disabled, 10)
+        # 純正(スポーツモード)が機体を持っている間だけ届く。低レベル制御に渡すと止まる
+        # (2026-12-08 実機:受け渡しの0.2秒後から、返すまで来なかった)
+        self.create_subscription(SportModeState, 'sportmodestate', self._on_sport_state, 10)
 
         self.get_logger().info(
             'cmd_vel_to_sport ready: cmd_vel -> /api/sport/request '
@@ -58,6 +76,8 @@ class CmdVelToSportNode(Node):
             '事前にSport ClientでStandUp/BalanceStand'
             '(unitree_ros2_example go2_sport_client 4)を実行し、'
             '**機体を「通常モード」にしておくこと**(他モードではMoveを受けても歩かない)。'
+            f' 止めている間の保険: ~/keep_disabled が{self._keep_timeout}s途絶え、'
+            f'sportmodestate が{self._sport_fresh}s以内なら再開'
         )
 
     def _next_id(self):
@@ -74,22 +94,20 @@ class CmdVelToSportNode(Node):
     def _on_set_enabled(self, request, response):
         """false: StopMove を1回送り、以降は Move を一切送らない(cmd_vel も無視)。
         true: 送るのを再開する。再開はゼロ速度のMoveから(止める前の指令は捨てる)。"""
+        if not request.data:
+            self._keep_time = self.get_clock().now()   # false はそれ自体「まだ止めておく」
         if request.data == self._enabled:
             response.success = True
             response.message = '送っている' if self._enabled else '止めている'
             response.message += '(変更なし)'
             return response
         if request.data:
-            # 止める前・止めている間の指令は使わない。次の cmd_vel が来るまではゼロ速度のMove。
-            # _watchdog_triggered を立てておき、再開でStopMoveを重ねて送らない
-            self._last_cmd = Twist()
-            self._last_recv_time = None
-            self._watchdog_triggered = True
-            self._enabled = True
+            self._resume()
             self.get_logger().info('set_enabled(true): 送るのを再開する(ゼロ速度のMoveから)')
             response.message = '再開した'
         else:
             self._enabled = False
+            self._waiting_logged = False
             # StopMove は止めるときに1回だけ(連投しない。理由は _on_timer を参照)
             self._publish_stop_move()
             self.get_logger().warn(
@@ -97,6 +115,47 @@ class CmdVelToSportNode(Node):
             response.message = '止めた'
         response.success = True
         return response
+
+    def _resume(self):
+        # 止める前・止めている間の指令は使わない。次の cmd_vel が来るまではゼロ速度のMove。
+        # _watchdog_triggered を立てておき、再開でStopMoveを重ねて送らない
+        self._last_cmd = Twist()
+        self._last_recv_time = None
+        self._watchdog_triggered = True
+        self._enabled = True
+        self._keep_time = None
+
+    def _on_keep_disabled(self, _msg):
+        if not self._enabled:
+            self._keep_time = self.get_clock().now()
+
+    def _on_sport_state(self, _msg):
+        self._sport_time = self.get_clock().now()
+
+    @staticmethod
+    def _age(t, now):
+        return None if t is None else (now - t).nanoseconds / 1e9
+
+    def _check_keep_disabled(self, now):
+        """止めている間の保険。呼んだ側が落ちて「まだ止めておく」が途絶えたとき、
+        純正が機体を持っているときだけ再開する。低レベル制御が持っている間
+        (sportmodestate が来ない)は、指令がぶつかるので止めたまま待つ。"""
+        if self._keep_timeout <= 0:
+            return
+        keep_age = self._age(self._keep_time, now)
+        if keep_age is None or keep_age <= self._keep_timeout:
+            return
+        sport_age = self._age(self._sport_time, now)
+        if sport_age is not None and sport_age <= self._sport_fresh:
+            self.get_logger().warn(
+                f'~/keep_disabled が {keep_age:.1f}s 途絶え、純正が機体を持っている'
+                f'(sportmodestate {sport_age:.2f}s 前)→ 送るのを再開する(ゼロ速度のMoveから)')
+            self._resume()
+        elif not self._waiting_logged:
+            self._waiting_logged = True
+            self.get_logger().warn(
+                f'~/keep_disabled が {keep_age:.1f}s 途絶えたが、sportmodestate が来ていない'
+                '(低レベル制御が持っている?)→ 止めたまま待つ。来始めたら再開する')
 
     def _on_cmd_vel(self, msg):
         if not self._enabled:
@@ -108,9 +167,11 @@ class CmdVelToSportNode(Node):
             self.get_logger().info('cmd_vel の受信が再開しました')
 
     def _on_timer(self):
-        if not self._enabled:
-            return
         now = self.get_clock().now()
+        if not self._enabled:
+            self._check_keep_disabled(now)
+            if not self._enabled:
+                return
         elapsed = None
         if self._last_recv_time is not None:
             elapsed = (now - self._last_recv_time).nanoseconds / 1e9
