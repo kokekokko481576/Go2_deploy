@@ -6,6 +6,8 @@ services:
     # ros2_ws はホスト側(リポジトリ直下)に置き、コンテナを消してもコードが残るようにする
     volumes:
       - ../ros2_ws:/home/ros/ros2_ws
+      # 実機SLAM・AMCL・自動移動の検証ツール(tools/real_slam/README.md)
+      - ../tools/real_slam:/home/ros/real_slam
       # --- Ubuntu で GUI を使う場合(ネイティブX11) ---
       - /tmp/.X11-unix:/tmp/.X11-unix
     devices:
