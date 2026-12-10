@@ -27,7 +27,13 @@ BT(#25)や手から呼ぶ。近づくのは呼ぶ側(Nav2 など)の仕事。
 - result:`success`、止めた段 `stage`、理由 `reason`、受け渡したか `handed_over`、返したか `handed_back`、越えたあとの位置 `x, y, yaw`(map)
 - 止める決まりは台本と同じ(確認済みにならない・合図が来ない・回してもそろわない・跨ぎが終わらない・温度など)。止めたら理由を result に入れる
 - **受け渡す前**に止めた・取り消されたとき:0 速度を送り、ブリッジを止めていれば再開する
-- **受け渡したあと**に止めた・取り消されたとき:何も送らない(途中で引きはがさない)。機体は go2d1_ctrl が持っているので、人が見て `/go2d1/mode` に `handback` か `down` を送る
+- **受け渡したあと**に止めた・取り消されたとき:何も送らない(途中で引きはがさない)。機体は go2d1_ctrl が持っているので、人が見て `/go2d1/mode` に `handback` か `down` を送る。
+  ブリッジは止めたまま。`handback` で純正に戻ると、ブリッジが自動で再開する(下の「まだ止めておく」)。または人が `set_enabled(true)` を呼ぶ
+- ブリッジを止めている間は、goal が続く限り「まだ止めておく」(`/cmd_vel_to_sport_node/keep_disabled`、0.5 秒ごと、#92)を送る。
+  このサーバーが落ちて途絶えたら、ブリッジは**純正が機体を持っているときだけ**自動で再開する(低レベル制御が持っている間は止めたまま)。間隔は目安で、実機で決める
+- 止める呼び出しが時間切れでも(実際には止まっていることがある)、やめるときは必ず再開を試す
+- 思わぬ失敗(例外)でも、受け渡す前なら止めて・ブリッジを再開してから abort する。受け渡したあとなら何も送らない
+- 返したあとにブリッジを再開できなかったとき:`success=false`・`stage=bridge_on` だが、越えたあとの位置 `x, y, yaw` は入れて返す(BT が使える)
 - 跨いでいる間に来た新しい goal は断る
 
 ### 向きのそろえ方
@@ -65,6 +71,7 @@ ros2 action send_goal --feedback /cross_stiffener go2d1_crossing_interfaces/acti
 |---|---|---|
 | `dummy` | false | ダミー |
 | `bridge_service` | `/cmd_vel_to_sport_node/set_enabled` | ブリッジの口(#92) |
+| `bridge_keep_topic` / `bridge_keep_period_s` | `/cmd_vel_to_sport_node/keep_disabled` / 0.5 | ブリッジを止めている間に送る「まだ止めておく」(#92)。間隔は実機で決める |
 | `bridge_off_after_takeover` | false | true:ブリッジを止めるのを受け渡しの直後に回す(Gazebo で純正の代わりの方策を使うとき。実機は false) |
 | `odom_scale` | 1.15 | 純正の odom の倍率(実機は実際より 7〜18% 短い。Gazebo は 1.0) |
 | `rot_speed` / `tol_deg` / `over_deg` | 0.6 / 3.0 / 2.5 | 回す速さ・回さない範囲・0° を越えて狙う量 |
@@ -78,6 +85,8 @@ ros2 action send_goal --feedback /cross_stiffener go2d1_crossing_interfaces/acti
 - Gazebo(Fortress の板の部屋、板の手前の面 x 3.0 m、出発 x 1.0 m・向き 0°/4°/8°、AMCL のつもりあり):3 回とも、確認済み → 回す(2 回で ±3° に入った)→ 受け渡し → 跨ぐ → 返す → 再開まで成功
   - Gazebo には純正がないので、純正の代わりに方策で歩く係を置き、ブリッジの口のつもり(試験用、このパッケージには入れていない)で止める/起こすをした(`bridge_off_after_takeover:=true`)
 - 判定の部分(`logic.py`)の単体テスト:`python3 -m pytest test`
+- (2026-12-10、レビューの直し)ダミーでサーバーを動かすテスト `test/test_server_dummy.py`(同じプロセスにブリッジの口のつもりを立てる):
+  止めている間「まだ止めておく」を送り、終わったら送らない・2 つめの goal を断る・止める呼び出しが時間切れでも再開を試す・思わぬ例外でも再開して次の goal を受けられる
 - **実機では未確認**
 
 ## 残っていること
