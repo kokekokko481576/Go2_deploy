@@ -1,0 +1,72 @@
+# 実機用のAMCL設定(amcl_real.launch.py が読む)。sim用の amcl.yaml との違いは次の値と use_sim_time だけ。
+# 2026-11-18の実機録画の再生で決めた(#13、#89)。
+#   robot_model_type : Go2は横にも動くので全方向移動用(Omni)。差動二輪用だと粒子が散って発散した
+#                      (位置ずれ中央値 1.1m→0.24m。下の値をまとめて変えたときの比較)
+#   max_beams        : スキャンは722本中110〜140本しか有効でないので、60本では足りない
+#   alpha1-5         : オドメトリの向きは安定しているので動きのノイズを小さくする
+#   sigma_hit, laser_likelihood_max_dist : スキャンの当てはめ幅を絞る
+amcl:
+  ros__parameters:
+    use_sim_time: false
+
+    # go2_path_following(追M2)のTF参照元として自前のTFを配信する。upstream本家と
+    # 同じmap/odom/base_linkフレーム名だが、出力先はlaunchファイルで
+    # /go2_localization/tfにリマップしており、upstreamの/robot1/tfとは別トピックなので
+    # 衝突しない(tf_staticはupstreamの静止TFを読み続けるだけなので変更不要)
+    tf_broadcast: true
+
+    base_frame_id: "base_link"
+    odom_frame_id: "odom"
+    global_frame_id: "map"
+
+    # 顎LiDAR由来の2Dスキャン(pointcloud_to_laserscanの出力)を絶対パスで直接指定
+    scan_topic: "/go2_localization/chin_lidar_scan"
+
+    robot_model_type: "nav2_amcl::OmniMotionModel"
+    alpha1: 0.05
+    alpha2: 0.05
+    alpha3: 0.05
+    alpha4: 0.05
+    alpha5: 0.05
+
+    laser_max_range: 30.0
+    laser_min_range: 0.1
+    laser_model_type: "likelihood_field"
+    laser_likelihood_max_dist: 2.0
+    max_beams: 360
+    sigma_hit: 0.1
+    laser_likelihood_max_dist: 0.5
+
+    max_particles: 2000
+    min_particles: 500
+    update_min_a: 0.2
+    update_min_d: 0.25
+    resample_interval: 1
+    transform_tolerance: 1.0
+    # 適応リカバリ(Augmented MCL)。観測尤度の短期平均が長期平均を下回ると
+    # ランダムパーティクルを注入し、初期姿勢の仮定が外れていても自力回復の芽を残す
+    # (Issue #27。0.0/0.0だと完全無効=一度誤収束すると戻れない)。値はProbabilistic
+    # Robotics/nav2ドキュメントの推奨値
+    recovery_alpha_slow: 0.001
+    recovery_alpha_fast: 0.1
+    save_pose_rate: 0.5
+    # 起動時は「map原点にいる」前提でタイトに撒く。teleop等で原点から動かした後に
+    # localizationを起動するとこの仮定が外れて破綻する(Issue #27)。その場合は
+    # scripts/set_initial_pose.sh か scripts/relocalize_global.sh で復旧する
+    set_initial_pose: true
+    initial_pose:
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      yaw: 0.0
+
+map_server:
+  ros__parameters:
+    use_sim_time: false
+    yaml_filename: ""
+
+lifecycle_manager_localization:
+  ros__parameters:
+    use_sim_time: false
+    autostart: true
+    node_names: ["map_server", "amcl"]
