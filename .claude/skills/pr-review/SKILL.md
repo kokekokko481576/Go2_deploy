@@ -82,7 +82,7 @@ macOS などそれ以外の環境では実行せず、「静的レビューの�
 
 **実行前に、次の内容を1回の確認にまとめてユーザに聞いてください。**
 
-> PR #N をローカルブランチ `pr-review-N` として取得し、`.claude/worktrees/pr-N` に取り出します（`.claude/worktrees/` を `.git/info/exclude` に1行足し、git の管理対象から外します。コミットはされません）。Docker（arbeit-ros2:humble）内で変更パッケージ `<pkg...>` を colcon build/test します。所要時間は数分の見込みです。終わったら worktree とブランチ `pr-review-N` を削除します。実行してよいですか？
+> PR #N をローカルブランチ `pr-review-N` として取得し、`.claude/worktrees/pr-N` に取り出します（`.claude/worktrees/` を `.git/info/exclude` に1行足し、git の管理対象から外します。コミットはされません）。Docker（arbeit-ros2:humble）内で変更パッケージ `<pkg...>` を colcon build/test します。所要時間は数分の見込みです。worktree とブランチ `pr-review-N` は、この PR がマージまたはクローズされるまで残します（消すときは改めて確認します）。実行してよいですか？
 
 承認されたら、次を実行します。
 
@@ -117,14 +117,18 @@ Docker を使っているのは、全員の環境を揃えるためです。
    - worktree の中で `package.xml` / Dockerfile を直し、`docker build -t arbeit-ros2:pr-<N> <worktree>/docker` でレビュー用の別タグのイメージを作ってビルドし直す。共有の `arbeit-ros2:humble` タグは上書きしない。
    - `docker run --rm` のコンテナ内で `rosdep install` を試すだけなら、ホストにもイメージにも残らない。ただし、どちらの方法でもインストールを伴う。**何を・なぜ入れるかを説明し、承認を得てから実行する**（共通ルール§3）。
    - ホストへの `apt install` はしない。
-3. **指摘にまとめる**。通った差分（`package.xml` / Dockerfile の具体的な変更行）を「要修正」に書き、インラインコメントの提案（`suggestion`）として出す。worktree での修正は確かめるためだけのもので、PR ブランチへのコミットや push はしない。
+3. **指摘にまとめる**。通った差分（`package.xml` / Dockerfile の具体的な変更行）を「要修正」に書き、インラインコメントの提案（`suggestion`）として出す。worktree での修正は確かめるためだけのもので、PR ブランチへのコミットや push はしない（ユーザが頼んだ小さな文書修正だけは例外で、確認のうえ通常の push で積んでよい。force push はしない。`CLAUDE.md` の運用方針を参照）。
 
 - `docker/sim`（Jazzy）側のイメージ再ビルドは時間がかかる。上の手順に入る前に、所要時間の見込みを添えて確認する。
 - 2 の手順はインストールを伴うので、最初の確認とは別に承認を取る。そのとき、作った `arbeit-ros2:pr-<N>` イメージを最後に `docker image rm` で消すことも伝える。
 
 ### 後片付け
 
-`git worktree remove --force .claude/worktrees/pr-<N>` と `git branch -D pr-review-<N>` を実行する。これらは最初の確認に含めてある。レビュー用イメージを作った場合は、それも消す。
+レビュー用の worktree `.claude/worktrees/pr-<N>` とブランチ `pr-review-<N>` は、**レビューを返した直後には消さない**。再レビューや指摘の確認に使うため、その PR がマージまたはクローズされるまで残す。
+
+マージまたはクローズされたら、消してよいかをユーザに確認し、承認されたら `git worktree remove --force .claude/worktrees/pr-<N>` と `git branch -D pr-review-<N>` を実行する。
+
+レビュー用に作ったイメージ（`arbeit-ros2:pr-<N>` など）は残さず、確認が済んだらすぐ `docker image rm` で消す。
 
 ## 5. レビュー結果
 
