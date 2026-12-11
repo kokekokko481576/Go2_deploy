@@ -53,6 +53,7 @@ class CmdVelToSportNode(Node):
         self._watchdog_triggered = False
         # 送るのを止めている間は False(~/set_enabled で切り替える。#92)
         self._enabled = True
+        # 時刻は time.monotonic()(壁時計は NTP などで飛ぶことがあり、飛ぶと止めている間に再開してしまう)
         self._keep_time = None        # 最後に「まだ止めておく」を受けた時刻(set_enabled(false) も含む)
         self._sport_time = None       # 最後に sportmodestate を受けた時刻
         self._waiting_logged = False  # 「純正が持っていないので待つ」を1回だけ出す
@@ -92,10 +93,10 @@ class CmdVelToSportNode(Node):
         return self.get_clock().now().nanoseconds
 
     def _on_set_enabled(self, request, response):
-        """false: StopMove を1回送り、以降は Move を一切送らない(cmd_vel も無視)。
+        """false: Move(0,0,0) と StopMove を1回ずつ送り、以降は Move を一切送らない(cmd_vel も無視)。
         true: 送るのを再開する。再開はゼロ速度のMoveから(止める前の指令は捨てる)。"""
         if not request.data:
-            self._keep_time = self.get_clock().now()   # false はそれ自体「まだ止めておく」
+            self._keep_time = time.monotonic()   # false はそれ自体「まだ止めておく」
         if request.data == self._enabled:
             response.success = True
             response.message = '送っている' if self._enabled else '止めている'
@@ -108,10 +109,11 @@ class CmdVelToSportNode(Node):
         else:
             self._enabled = False
             self._waiting_logged = False
-            # StopMove は止めるときに1回だけ(連投しない。理由は _on_timer を参照)
-            self._publish_stop_move()
+            # ゼロ速度と StopMove を1回ずつ(連投しない。理由は _on_timer を参照)。歩いている途中で
+            # 呼ばれても止まりきるように、終わるときの stop_move() と同じく両方送る
+            self.stop_move()
             self.get_logger().warn(
-                'set_enabled(false): StopMoveを1回送った。以降はMoveを送らない(cmd_velも無視)')
+                'set_enabled(false): Move(0,0,0)とStopMoveを1回送った。以降はMoveを送らない(cmd_velも無視)')
             response.message = '止めた'
         response.success = True
         return response
@@ -127,14 +129,15 @@ class CmdVelToSportNode(Node):
 
     def _on_keep_disabled(self, _msg):
         if not self._enabled:
-            self._keep_time = self.get_clock().now()
+            self._keep_time = time.monotonic()
+            self._waiting_logged = False   # また途絶えたときにも「待つ」を出す
 
     def _on_sport_state(self, _msg):
-        self._sport_time = self.get_clock().now()
+        self._sport_time = time.monotonic()
 
     @staticmethod
     def _age(t, now):
-        return None if t is None else (now - t).nanoseconds / 1e9
+        return None if t is None else now - t
 
     def _check_keep_disabled(self, now):
         """止めている間の保険。呼んだ側が落ちて「まだ止めておく」が途絶えたとき、
@@ -169,7 +172,7 @@ class CmdVelToSportNode(Node):
     def _on_timer(self):
         now = self.get_clock().now()
         if not self._enabled:
-            self._check_keep_disabled(now)
+            self._check_keep_disabled(time.monotonic())
             if not self._enabled:
                 return
         elapsed = None

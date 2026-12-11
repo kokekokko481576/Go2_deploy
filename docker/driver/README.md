@@ -76,7 +76,7 @@ docker compose exec driver bash -c 'source /setup_dds.sh; ros2 run go2_sport_bri
 指令がぶつかる。ブリッジのプロセスを落とさずに、サービスで止める/再開する。
 
 ```bash
-# 止める: StopMoveを1回送り、以降はMoveを一切送らない(cmd_velが来ても無視)
+# 止める: Move(0,0,0)とStopMoveを1回ずつ送り、以降はMoveを一切送らない(cmd_velが来ても無視)
 ros2 service call /cmd_vel_to_sport_node/set_enabled std_srvs/srv/SetBool "{data: false}"
 # 再開: 止める前・止めている間の指令は捨て、次のcmd_velまではゼロ速度のMove
 ros2 service call /cmd_vel_to_sport_node/set_enabled std_srvs/srv/SetBool "{data: true}"
