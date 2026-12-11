@@ -372,8 +372,8 @@ height_slice_viz」参照）。
       use_inf: true
       concurrency_level: 1
 ```
-- `target_frame: "base_link"`: **顎LiDARフレーム（`chin_lidar_frame`）は実機仮値で
-  pitch=0.35rad（約20°）下向きに傾いている**。空文字（=センサ自身の傾いた座標系のまま高さで
+- `target_frame: "base_link"`: **顎LiDARフレーム（`chin_lidar_frame`）は
+  pitch=0.3142rad（約18°、2026-11-04の実測。simのxacroの仮値は0.35rad）下向きに傾いている**。空文字（=センサ自身の傾いた座標系のまま高さで
   輪切り）にすると水平でない斜めの面で切ることになり、歩くたびに形が変わる不安定なスキャンに
   なる。`base_link` に変換してから輪切りにすることで傾きを補正する（Issue #26）。
   この設定のためこのノードはTFを必要とし、launch側で `/robot1/tf`・`/robot1/tf_static` を
@@ -674,7 +674,7 @@ sim版との対応:
 |------|-------|-------------------|
 | 生オドメトリ・IMU | upstream(`/robot1/odometry/filtered`等) | driverコンテナの`go2_sport_bridge state_to_odom_imu_node`(`sportmodestate`→Odometry/Imu変換、下記) |
 | 顎LiDAR点群 | `/robot1/chin_lidar/scan/points` | `/utlidar/cloud`(実機ファームウェアが直接配信、`unitree_ros2/README.md`参照。frame_id: `utlidar_lidar`) |
-| base_link↔LiDARの静的TF | robot_state_publisher(sim URDF) | `static_tf_real.launch.py`(下記の仮値) |
+| base_link↔LiDARの静的TF | robot_state_publisher(sim URDF) | `static_tf_real.launch.py`(下記の実測値) |
 | 地図とのマッチング | AMCL(`amcl.launch.py`、既知地図が前提) | slam_toolbox(`slam_real.launch.py`、地図を作りながら推定) |
 | namespace分離(`/go2_localization/tf`) | 必要(upstream Nav2と衝突するため) | 不要(実機側に競合する上位Nav2が無いため素の`/tf`を使う) |
 
@@ -682,10 +682,10 @@ sim版との対応:
 
 - `state_to_odom_imu_node`: `SportModeState.velocity`が機体座標系(child_frame_id=base_link
   相当)である前提、IMUの実搭載位置をbase_link近似としている点
-- `static_tf_real.launch.py`のLiDAR搭載オフセット(`xyz=0.29 0 -0.06, rpy=0 0.35 0`)は
-  `go2_description/xacro/robot.xacro`の`chin_lidar_joint`にある**sim用の仮値をそのまま
-  流用**しただけ(コメントに「実機の正確な搭載位置を計測でき次第、更新すること」とある)。
-  実機で目視・実測して更新する
+- `static_tf_real.launch.py`のLiDAR搭載オフセットは2026-11-04の実測値(巻尺+傾斜計アプリ、
+  `xyz=0.293 0 -0.01, rpy=0 0.3142 0`)に更新済み。`go2_description/xacro/robot.xacro`の
+  `chin_lidar_joint`は**sim用の仮値のまま**なので、更新したら両方を揃える
+  (xacro側から自動で読み込む仕組みは無い)
 - `/utlidar/cloud`の型・frame_idが`unitree_ros2/README.md`記載どおりか(`rviz2`で
   `Fixed Frame: utlidar_lidar`にして確認、と手順が書かれている)
 
