@@ -17,6 +17,7 @@ dummy:=true のときは、go2d1_ctrl と LiDAR のノードなしで「止ま�
 (BT の遷移を試す用。機体は動かない)。
 """
 import math
+import signal
 import threading
 import time
 
@@ -94,6 +95,7 @@ class CrossingServer(Node):
 
         self._lock = threading.Lock()
         self._busy = False
+        self._stopping = False   # Ctrl+C・SIGTERM で立てる。動いている goal は次の待ちで止まる
         self._goal_lock = threading.Lock()   # goal を 1 つだけ(_on_goal で取り、_execute の finally で外す)
         self.bridge_off = False
         self.st = {'ready': None, 'ready_t': -1e9, 'odom': None, 'odom_t': -1e9, 'amcl': None, 'amcl_odom': None,
@@ -121,7 +123,8 @@ class CrossingServer(Node):
         self.mode_pub = self.create_publisher(String, '/go2d1/mode', 10)
         self.bridge = self.create_client(SetBool, self.p('bridge_service'), callback_group=ReentrantCallbackGroup())
         self.keep_pub = self.create_publisher(Empty, self.p('bridge_keep_topic'), 10)
-        self.create_timer(self.p('bridge_keep_period_s'), self._keep_bridge_off, callback_group=sub)
+        self.create_timer(self.p('bridge_keep_period_s'), self._keep_bridge_off,
+                          callback_group=MutuallyExclusiveCallbackGroup())
         # LiDAR のノードの手がかり(今の位置を cross で)を 2 回/秒送る。受け渡す前の段の間だけ
         self.create_timer(0.5, self._feed_raw, callback_group=sub)
 
@@ -154,17 +157,20 @@ class CrossingServer(Node):
     def _on_odom(self, m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
         v, w = m.twist.twist.linear, m.twist.twist.angular.z
-        self.st['odom'] = (p.x, p.y, yaw_of(q), math.hypot(v.x, v.y), w)
-        self.st['odom_t'] = time.monotonic()
+        with self._lock:
+            self.st['odom'] = (p.x, p.y, yaw_of(q), math.hypot(v.x, v.y), w)
+            self.st['odom_t'] = time.monotonic()
 
     def _on_amcl(self, m):
         p = m.pose.pose
-        self.st['amcl'] = (p.position.x, p.position.y, yaw_of(p.orientation))
-        self.st['amcl_odom'] = self.st['odom']
+        with self._lock:
+            self.st['amcl'] = (p.position.x, p.position.y, yaw_of(p.orientation))
+            self.st['amcl_odom'] = self.st['odom']
 
     def _on_low(self, m):
-        self.st['temp'] = max(int(m.motor_state[i].temperature) for i in range(12))
-        self.st['temp_t'] = time.monotonic()
+        t = max(int(m.motor_state[i].temperature) for i in range(12))
+        with self._lock:
+            self.st['temp'], self.st['temp_t'] = t, time.monotonic()
 
     # ---------------- 小物 ----------------
     def ready(self, max_age=0.5):
@@ -178,17 +184,27 @@ class CrossingServer(Node):
         return s if time.monotonic() - t <= max_age else None
 
     def temp(self):
-        return self.st['temp'] if time.monotonic() - self.st['temp_t'] <= 2.0 else None
+        with self._lock:
+            t, tt = self.st['temp'], self.st['temp_t']
+        return t if time.monotonic() - tt <= 2.0 else None
+
+    def odom_fresh(self, max_age=0.5):
+        """純正の odom(値, 届いた時刻)。max_age より古ければ値は None"""
+        with self._lock:
+            o, t = self.st['odom'], self.st['odom_t']
+        return (o if time.monotonic() - t <= max_age else None), t
 
     def odom_xyyaw(self):
-        o = self.st['odom']
+        with self._lock:
+            o = self.st['odom']
         return None if o is None else (o[0], o[1], o[2])
 
     def pose_now(self):
         """今の位置(map)。AMCL を使うなら AMCL を受けてからの odom で進めたもの、使わないなら pose0 + odom"""
-        o1 = self.odom_xyyaw()
+        with self._lock:
+            o_, a, ao = self.st['odom'], self.st['amcl'], self.st['amcl_odom']
+        o1 = None if o_ is None else (o_[0], o_[1], o_[2])
         if self.use_amcl:
-            a, ao = self.st['amcl'], self.st['amcl_odom']
             if a is None:
                 return None
             return a if (ao is None or o1 is None) else advance(a, ao[:3], o1, self.p('odom_scale'))
@@ -243,6 +259,8 @@ class CrossingServer(Node):
         while time.monotonic() < end:
             if self.gh.is_cancel_requested:
                 raise Canceled()
+            if self._stopping or not rclpy.ok():
+                raise Stop(self.stage, 'ノードが終わる(Ctrl+C)')
             time.sleep(0.02)
 
     def fb(self, stage, detail=''):
@@ -287,7 +305,7 @@ class CrossingServer(Node):
         t0, still = time.monotonic(), None
         while time.monotonic() - t0 < 5.0:
             time.sleep(0.05)
-            o = self.st['odom']
+            o, _ = self.odom_fresh(0.5)
             if o is not None and o[3] < 0.05 and abs(o[4]) < 0.05:
                 still = still or time.monotonic()
                 if time.monotonic() - still >= 1.0:
@@ -371,8 +389,9 @@ class CrossingServer(Node):
         if self.bridge_off:
             try:
                 self.set_bridge(True)
-            except Stop as e:
-                self.get_logger().error(f'ブリッジを再開できない:{e.reason}。estop.sh・リモコンで')
+            except Exception as e:   # Stop 以外(RCLError など)でも、goal を必ず終わらせる
+                why = e.reason if isinstance(e, Stop) else f'{type(e).__name__}: {e}'
+                self.get_logger().error(f'ブリッジを再開できない:{why}。estop.sh・リモコンで')
 
     def _run_dummy(self):
         self.fb('dummy', '止まる(0 速度を 0.5 秒)')
@@ -392,14 +411,14 @@ class CrossingServer(Node):
         # ---- 0. 前提 ----
         self.fb('check', 'go2d1_ctrl(/go2d1/status)・LiDAR のノード(/go2d1/cross_ready)・純正の odom を見る')
         self.sleep(1.5)
-        if self.status() is None:
-            raise Stop('check', 'go2d1_ctrl の /go2d1/status が来ない(受け取り待ちで起動していない?)')
         s = self.status()
+        if s is None:
+            raise Stop('check', 'go2d1_ctrl の /go2d1/status が来ない(受け取り待ちで起動していない?)')
         if s.get('policy') == 'running':
             raise Stop('check', 'go2d1_ctrl がもう方策で動いている')
         if self.ready(1.0) is None:
             raise Stop('check', 'LiDAR のノードの /go2d1/cross_ready が来ない')
-        if self.st['odom'] is None or time.monotonic() - self.st['odom_t'] > 1.0:
+        if self.odom_fresh(1.0)[0] is None:
             raise Stop('check', '純正の odom(/go2_state_bridge/odom)が来ない')
         t = self.temp()
         if t is None and P('temp_required'):
@@ -421,13 +440,12 @@ class CrossingServer(Node):
             if r is not None and r.get('confirmed') == '1':
                 since = since or time.monotonic()
                 if time.monotonic() - since >= 1.0:
-                    break
+                    break   # r は確認済みの値(ここで読み直すと、時刻の境目で None になることがある)
             else:
                 since = None
             if time.monotonic() - t0 > P('confirmed_timeout_s'):
                 why = r.get('why', '') if r else 'cross_ready が来ない'
                 raise Stop('wait_confirmed', f'確認済みにならない(理由 {why})。板の周り(壁・板の奥の物)を見る')
-        r = self.ready()
         self.fb('wait_confirmed', f'確認済み:dist {r.get("dist")} 向き {r.get("yaw_deg")}° 左右 {r.get("y")}')
         self.reseed(self.lidar_pose())
 
@@ -438,7 +456,7 @@ class CrossingServer(Node):
 
         # ---- 3. ブリッジを止める(実機:もう純正で歩かないので、ここで) ----
         if not P('bridge_off_after_takeover'):
-            self.fb('bridge_off', 'ブリッジに送るのを止める(StopMove を 1 回)')
+            self.fb('bridge_off', 'ブリッジに送るのを止める(Move(0,0,0) と StopMove を 1 回ずつ)')
             self.set_bridge(False)
 
         # ---- 4. 合図を待つ ----
@@ -453,8 +471,8 @@ class CrossingServer(Node):
         if self.status() is None:
             raise Stop('takeover', 'go2d1_ctrl の /go2d1/status が来ない(落ちた?)')
         self.fb('takeover', '/go2d1/mode に takeover を送る')
+        self.handed_over = True   # 送る前に立てる(台本の TAKEN=1 と同じ)
         self.send_mode('takeover')
-        self.handed_over = True
         if P('bridge_off_after_takeover'):   # Gazebo:go2d1_ctrl が支え始めてから、純正の代わりを止める
             self.stage = 'bridge_off'
             self.set_bridge(False)
@@ -507,11 +525,26 @@ class CrossingServer(Node):
         self.fb('handback', '/go2d1/mode に handback を送り、go2d1_ctrl が終わるのを待つ')
         self.send_mode('handback')
         t0 = time.monotonic()
-        while time.monotonic() - self.st['status_t'] < 3.0:   # status が 3 秒止まったら終わった
+        while True:   # status が 3 秒止まったら終わった
+            with self._lock:
+                st_t = self.st['status_t']
+            if time.monotonic() - st_t >= 3.0:
+                break
             self.sleep(0.1)
             if time.monotonic() - t0 > P('handback_timeout_s'):
                 raise Stop('handback', 'go2d1_ctrl が終わらない(純正に戻っていない?go2_switch status で確かめる)')
+        # 純正が機体を持ったか:純正の odom(sportmodestate から)が、go2d1_ctrl が終わったあとに届いて、新しいこと
+        # (低レベルで動かしている間は sportmodestate が止まる。12/8 実機)。go2d1_ctrl が落ちただけなら来ない → 止める
+        while True:
+            o, ot = self.odom_fresh(0.5)
+            if o is not None and ot > st_t:
+                break
+            self.sleep(0.1)
+            if time.monotonic() - t0 > P('handback_timeout_s'):
+                raise Stop('handback', 'go2d1_ctrl は終わったが、純正の odom が来ない(純正に戻っていない?go2_switch status で確かめる)')
         self.handed_over, self.handed_back = False, True
+        # 返し方が crouch なら伏せている。ブリッジは伏せた純正にも 0 の Move を送るが、12/10 実機で伏せたまま
+        # ブリッジを動かしても問題はなかった(立たせるのは人がリモコンで)
         self.fb('bridge_on', 'ブリッジを再開する(返し方が crouch なら伏せている。人がリモコンで立たせる)')
         self.stage = 'bridge_on'
         try:
@@ -543,6 +576,8 @@ class CrossingServer(Node):
         狙う先は 0° でなく、0° を越えた反対側の範囲の中(over_deg)。+3.1° なら -2.5° まで約 5.6° 回す。
         純正は小さい指令ではほとんど回らない(12/8 実機:-3.8° に 0.7°)ので、多めに出してちょうど ±tol に入れる"""
         P = self.p
+        if not 0.3 <= P('rot_speed') <= 1.0:
+            raise Stop('align', f'rot_speed {P("rot_speed")} は 0.3〜1.0 rad/s で')
         t_start, tries, gain, still_n, turned = time.monotonic(), 0, 1.0, 0, False
         while True:
             yd = self._steady_yaw(time.monotonic())
@@ -555,12 +590,19 @@ class CrossingServer(Node):
             want = -math.radians(yd + math.copysign(P('over_deg'), yd))   # 0° を越えて反対側の範囲の中を狙う
             goal = want * gain
             w = math.copysign(P('rot_speed'), goal)
-            y0, t1, why = self.st['odom'][2], time.monotonic(), None
+            o0, _ = self.odom_fresh(0.5)
+            if o0 is None:
+                raise Stop('align', '純正の odom が来ない。回さない')
+            y0, t1, why = o0[2], time.monotonic(), None
             self.fb('align', f'向き {yd:+.1f}° → 純正でその場で {math.degrees(goal):+.1f}° 回す({P("rot_speed"):.2f} rad/s、{-math.copysign(P("over_deg"), yd):+.1f}° を狙う、{tries} 回目)')
             while True:
                 self.send_vel(0.0, w)
                 self.sleep(0.02)
-                done = wrap(self.st['odom'][2] - y0)
+                o1, _ = self.odom_fresh(0.5)
+                if o1 is None:
+                    why = '純正の odom が来ない(回った量が分からない)'
+                    break
+                done = wrap(o1[2] - y0)
                 if abs(goal) - math.copysign(1, goal) * done <= math.radians(P('lead_deg')):
                     break
                 if time.monotonic() - t1 > abs(goal) / P('rot_speed') * 3 + 2:
@@ -571,12 +613,14 @@ class CrossingServer(Node):
                     why = f'関節の温度 {t}℃ が {P("temp_stop"):.0f}℃ を超えた'
                     break
             self.stop_and_settle()
-            done = wrap(self.st['odom'][2] - y0)
+            done = wrap(self.odom_xyyaw()[2] - y0)
             self.fb('align', f'odom で {math.degrees(done):+.1f}° 回った')
             if abs(done) < math.radians(0.5):
                 still_n += 1
                 if still_n >= 2 and not why:
                     why = '2 回続けてほとんど回らない(純正が回っていない?)'
+            else:
+                still_n = 0   # 「2 回続けて」なので、回ったら数え直す
             gain = next_gain(gain, want, done)
             if why:
                 raise Stop('align', why)
@@ -599,15 +643,41 @@ class CrossingServer(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    try:   # Ctrl+C を rclpy に取らせない(取られると、そのあと 0 速度を送れない)
+        from rclpy.signals import SignalHandlerOptions
+        rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    except ImportError:
+        rclpy.init(args=args)
+    # SIGINT は、バックグラウンドで起動されると無視(SIG_IGN)を受け継ぐので、Python の既定に戻す。
+    # SIGTERM(docker stop など)も同じ道(KeyboardInterrupt)へ。ブリッジ(cmd_vel_to_sport_node.py)と同じ
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     node = CrossingServer()
     ex = MultiThreadedExecutor(num_threads=4)
     ex.add_node(node)
     try:
-        ex.spin()
+        # spin() は C の側で待ち続けて Ctrl+C が届かないので、短い spin_once を回す(ブリッジと同じ)
+        while rclpy.ok():
+            ex.spin_once(timeout_sec=0.1)
     except KeyboardInterrupt:
-        pass
+        # 0 速度を送り終えるまで、2 回目の Ctrl+C で中断されないように
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        node._stopping = True   # 動いている goal(回している途中など)は次の待ちで Stop になる
+        if node._busy and not node.handed_over:
+            # 受け渡す前:goal が回すのをやめるのを少し待ってから、純正に 0 を送る。ブリッジを止めていたら、
+            # このサーバーが終わると「まだ止めておく」が途絶え、ブリッジは純正が機体を持っていれば 3 秒で自分で再開する(#92)
+            time.sleep(0.2)
+            for _ in range(10):
+                node.send_vel(0.0)
+                time.sleep(0.05)
+            node.get_logger().warn('Ctrl+C:受け渡す前なので 0 速度を送った')
+        elif node._busy:
+            node.get_logger().warn('Ctrl+C:受け渡したあと。機体は go2d1_ctrl が持っている(人が handback か down を送る)')
     finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        ex.shutdown(timeout_sec=1.0)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
