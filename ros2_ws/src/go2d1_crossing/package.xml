@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>go2d1_crossing</name>
+  <version>0.1.0</version>
+  <description>
+    防撓材を跨ぐ1回分(LiDAR の確認済み → 向きをそろえる → ブリッジを止める → go2d1_ctrl に受け渡す →
+    跨ぐ → 返す → ブリッジを再開)を ROS 2 のアクション CrossStiffener として呼べるようにする(#93)。
+    実機では未確認(Gazebo とダミーだけで確認)。
+  </description>
+  <maintainer email="nanomega107@gmail.com">morinoka</maintainer>
+  <license>Apache-2.0</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>go2d1_crossing_interfaces</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <!-- 関節の温度(/lowstate)。なければ温度を見ない -->
+  <exec_depend>unitree_go</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
