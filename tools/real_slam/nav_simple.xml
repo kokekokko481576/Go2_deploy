@@ -1,0 +1,23 @@
+<!--
+  実機の最初の試験用(2026-11-26): 経路生成(1Hzで引き直し)→経路追従だけ。行き詰まったときの
+  その場回転・後退(Spin/BackUp)は入れていない。失敗したらナビゲーションを中止して止まる。
+  既存の go2_bt_plugins/behavior_trees/navigate_with_collision_recovery.xml は書き換えない。
+
+  ゴールを受け取ったら、最初にコストマップ(ローカル・グローバル)を1回消す。実機のスキャンは1枚50〜100本と粗く、
+  機体のそばに立った人などの跡が消えずに残る(2026-11-26 実機9回目: 足元にテープを貼った人の跡が残り、
+  その場旋回を始めた直後に「collision ahead」で中止)。消したあとは、いま見えている障害物だけで作り直される。
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <Sequence name="ClearThenNavigate">
+      <ClearEntireCostmap name="ClearLocalCostmap-Start" service_name="local_costmap/clear_entirely_local_costmap"/>
+      <ClearEntireCostmap name="ClearGlobalCostmap-Start" service_name="global_costmap/clear_entirely_global_costmap"/>
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="1.0">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+        </RateController>
+        <FollowPath path="{path}" controller_id="FollowPath"/>
+      </PipelineSequence>
+    </Sequence>
+  </BehaviorTree>
+</root>
