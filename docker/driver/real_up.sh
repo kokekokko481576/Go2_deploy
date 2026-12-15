@@ -108,6 +108,8 @@ cmd_status() {
         pids=$(pids_of "$container" "$pattern" | tr '\n' ' ')
         if [ -n "${pids// /}" ]; then
             printf '  %-24s : 稼働中  pid=%s\n' "$label" "${pids% }"
+        elif [[ $label == cloud_deskewed_restamp* || $label == robot_odom_restamp* ]]; then
+            printf '  %-24s : 未使用(--deskewed のときだけ起動)\n' "$label"
         else
             printf '  %-24s : 停止\n' "$label"
         fi

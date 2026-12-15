@@ -9,10 +9,8 @@ amcl:
   ros__parameters:
     use_sim_time: false
 
-    # go2_path_following(追M2)のTF参照元として自前のTFを配信する。upstream本家と
-    # 同じmap/odom/base_linkフレーム名だが、出力先はlaunchファイルで
-    # /go2_localization/tfにリマップしており、upstreamの/robot1/tfとは別トピックなので
-    # 衝突しない(tf_staticはupstreamの静止TFを読み続けるだけなので変更不要)
+    # go2_path_following(追M2)のTF参照元として自前のTF(map→odom)を配信する。実機には
+    # simの/robot1名前空間が無いので、amcl_real.launch.pyはリマップせず既定の/tfに出す
     tf_broadcast: true
 
     base_frame_id: "base_link"
@@ -32,7 +30,6 @@ amcl:
     laser_max_range: 30.0
     laser_min_range: 0.1
     laser_model_type: "likelihood_field"
-    laser_likelihood_max_dist: 2.0
     max_beams: 360
     sigma_hit: 0.1
     laser_likelihood_max_dist: 0.5
