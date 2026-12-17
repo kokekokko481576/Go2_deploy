@@ -92,7 +92,7 @@ ros2 service call /cmd_vel_to_sport_node/set_enabled std_srvs/srv/SetBool "{data
   ```bash
   ros2 topic pub -r 2 /cmd_vel_to_sport_node/keep_disabled std_msgs/msg/Empty "{}"
   ```
-  - 間隔・許容時間・新しさの判定の値は目安。**実機で決める**。`keep_disabled_timeout:=0`で自動では戻さない(`set_enabled(true)`を待つだけ)
+  - 間隔・許容時間・新しさの判定の値は目安。**実機で決める**。`keep_disabled_timeout:=0.0`で自動では戻さない(小数で書く。`:=0` だと整数になり、型が合わずに起動時に落ちる)(`set_enabled(true)`を待つだけ)
   - `set_enabled(false)`の呼び出しも、それ自体「まだ止めておく」として数える
 - 跨ぎのアクション(#93)で、受け渡したあとに取り消した場合: アクションは何も送らない(機体は低レベル制御が持っている)。
   ブリッジは止めたまま。人が`/go2d1/mode`に`handback`を送って純正に戻すと、`sportmodestate`が来始めるので自動で再開する
