@@ -1,0 +1,3 @@
+# main へのマージは、コードオーナーの承認が要る(ブランチ保護と組み。#104)
+# Organization へ移したら、個人名を Organization のチーム(例: @<org>/maintainers)に変える
+* @kokekokko481576
