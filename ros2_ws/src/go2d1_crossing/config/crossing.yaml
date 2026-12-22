@@ -1,0 +1,16 @@
+# go2d1_crossing の crossing_server のパラメーター(実機の標準)。意味は crossing_server.py の宣言のコメント
+go2d1_crossing_server:
+  ros__parameters:
+    dummy: false
+    bridge_service: /cmd_vel_to_sport_node/set_enabled
+    bridge_required: true
+    bridge_off_after_takeover: false   # 実機は受け渡す前にブリッジを止める(12/8 実機と同じ順)
+    odom_scale: 1.15                   # 純正の odom は実際より短い(実機 7〜18%)
+    rot_speed: 0.6
+    tol_deg: 3.0
+    over_deg: 2.5                      # 0° を越えて反対側の範囲の中を狙う(12/9)
+    takeover_wait_s: 10.0
+    cross_timeout_s: 60.0
+    temp_start: 48.0
+    temp_stop: 55.0
+    temp_required: false
