@@ -111,6 +111,12 @@ class ApproachNode(Node):
         self.declare_parameter('lost_timeout', 0.5)
         self.declare_parameter('max_runtime', 120.0)
         self.declare_parameter('rate', 20.0)
+        # 並進中に観測がこの秒数より古くなったら、見失い判定(lost_timeout)を待たずに vx,wz を 0 にする。
+        # 観測が戻れば続きを走る。0 で無効（マーカー用の既定。挙動は従来どおり）。
+        # 2026-12-03 パネルの実走行: 歩行中に鋼板が画面下へ出て検出が消え、lost_timeout の0.5秒間
+        # vx=0.35 を出し続けて狙いより27cm行き過ぎた。パネルの起動ファイルでは 0.25 を渡す
+        # （検出は10Hzなので、1フレーム抜けただけでは止めない値）。
+        self.declare_parameter('drive_stale_stop', 0.0)
         # 1周期=1行のCSV（空なら書かない）。**静止判定のしきい値を実機で決めるためのもの。**
         # 静止待ち中のマーカー位置の振れと、その間に観測した法線(alpha)のずれを突き合わせる
         self.declare_parameter('trace_csv', '')
@@ -123,6 +129,8 @@ class ApproachNode(Node):
         self.lost_timeout = g('lost_timeout')
         self.max_runtime = g('max_runtime')
         rate = g('rate')
+        self.drive_stale_stop = g('drive_stale_stop')
+        self._stale_hold = False
         self.trace = None
         if g('trace_csv'):
             self.trace = open(g('trace_csv'), 'w', buffering=1)
@@ -306,7 +314,20 @@ class ApproachNode(Node):
         if stale and not cmd.done and not self.ctl.marker_loss_tolerable():
             self.disable(f'マーカーを見失ったまま {cmd.state} に移ろうとした', error=True)
             return
-        self.publish(cmd.vx, cmd.wz)
+        vx_out, wz_out = cmd.vx, cmd.wz
+        hold = (self.drive_stale_stop > 0.0 and cmd.vx != 0.0
+                and self.last_pose_time is not None
+                and now - self.last_pose_time > self.drive_stale_stop)
+        if hold:
+            vx_out, wz_out = 0.0, 0.0
+        if hold != self._stale_hold:
+            self._stale_hold = hold
+            if hold:
+                self.get_logger().warn(
+                    f'観測が {now - self.last_pose_time:.2f}s 途切れた。並進を止めて待つ')
+            else:
+                self.get_logger().info('観測が戻った。並進を再開する')
+        self.publish(vx_out, wz_out)
 
         if cmd.bead is not None:
             pt = PointStamped()
