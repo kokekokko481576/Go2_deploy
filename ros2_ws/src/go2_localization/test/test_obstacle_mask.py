@@ -23,6 +23,11 @@ class _FakeParams:
         self.body_exclude_max_x = body_exclude_max_x
         self.body_exclude_min_y = body_exclude_min_y
         self.body_exclude_max_y = body_exclude_max_y
+        # IMU未指定のときの値(base_linkのz軸を上とする)
+        self.gravity_up_in_base = np.array([0.0, 0.0, 1.0])
+
+    def _self_body(self, points):
+        return HeightSliceViz._self_body(self, points)
 
 
 def _mask(points, sensor_origin=(0.0, 0.0, 0.0), **params):
